@@ -1,6 +1,6 @@
 # ==========================================
 # Villa Joglo - Search Engine Robots Configuration
-# https://custom-villa.vercel.app / https://villajoglo.com
+# https://custom-villa.vercel.app
 # ==========================================
 
 User-agent: *
@@ -11,6 +11,5 @@ Allow: /assets/css/
 Allow: /assets/js/
 Allow: /stay/
 
-# Sitemaps for Google, Bing, and other search engines
+# Sitemap for Google, Bing, and other search engines
 Sitemap: https://custom-villa.vercel.app/sitemap.xml
-Sitemap: https://villajoglo.com/sitemap.xml

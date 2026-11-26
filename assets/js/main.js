@@ -4,14 +4,37 @@
  * 1. Bilingual Switcher (ID / EN) with localStorage persistence
  * 2. Dark/Light Mode with localStorage persistence
  * 3. Left Fullscreen Hamburger Navigation with Active Page Auto-Highlight
- * 4. Dynamic Sticky Navbar (no top links, ultra-minimal Lepari style)
- * 5. Interactive Detail Gallery (thumbnails with cross-fade & caption)
- * 6. Dynamic Bilingual WhatsApp Concierge Booking
- * 7. AOS Animation Initialization
+ * 4. Throttled Dynamic Sticky Navbar & Scroll Spy (60fps mobile scroll)
+ * 5. Zero-Lag Double-Buffered Detail Gallery (on-demand neighbor preloading, swipe, keyboard)
+ * 6. Lazy-Loaded Unit Card Preview Slideshow (IntersectionObserver + data-src progressive load)
+ * 7. Dynamic Bilingual WhatsApp Concierge Booking
+ * 8. Unit Category Filter (All / Bungalow / Camping)
+ * 9. AOS Animation Initialization
  */
 
 (function () {
   'use strict';
+
+  // Track preloaded URLs so each image is requested/decoded at most once
+  const preloadedUrls = new Set();
+
+  function preloadImageUrl(url) {
+    if (!url || preloadedUrls.has(url)) return Promise.resolve();
+    preloadedUrls.add(url);
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = () => {
+        if (typeof img.decode === 'function') {
+          img.decode().catch(() => {}).finally(resolve);
+        } else {
+          resolve();
+        }
+      };
+      img.onerror = resolve;
+      img.src = url;
+    });
+  }
 
   // ==========================================
   // 1. BILINGUAL ENGINE (ID / EN)
@@ -23,7 +46,7 @@
     if (storedLang === 'en' || storedLang === 'id') {
       return storedLang;
     }
-    return 'id'; // Default to Indonesian
+    return 'id';
   }
 
   function applyLang(lang) {
@@ -31,7 +54,6 @@
     html.setAttribute('lang', lang);
     localStorage.setItem(LANG_KEY, lang);
 
-    // Update active states on language switcher buttons
     const langBtns = document.querySelectorAll('[data-lang-btn]');
     langBtns.forEach((btn) => {
       const btnLang = btn.getAttribute('data-lang-btn');
@@ -44,13 +66,13 @@
       }
     });
 
-    // Update dynamic WhatsApp link message if present
     if (typeof updateWhatsAppLink === 'function') {
       updateWhatsAppLink();
     }
+
+    document.dispatchEvent(new CustomEvent('villajoglo:langchange', { detail: { lang } }));
   }
 
-  // Pre-apply language before DOM ready to prevent flickering
   applyLang(getPreferredLang());
 
   // ==========================================
@@ -84,8 +106,7 @@
 
   function toggleTheme() {
     const isCurrentlyDark = document.documentElement.classList.contains('dark');
-    const newTheme = isCurrentlyDark ? 'light' : 'dark';
-    applyTheme(newTheme);
+    applyTheme(isCurrentlyDark ? 'light' : 'dark');
   }
 
   function updateThemeToggleIcons(isDark) {
@@ -111,7 +132,6 @@
     });
   }
 
-  // Pre-apply theme before DOM ready
   applyTheme(getPreferredTheme());
 
   // ==========================================
@@ -122,10 +142,8 @@
     if (!slug) {
       const key = (unitName || '').toLowerCase().trim();
       const codeKey = (unitCode || '').toLowerCase().trim();
-      if (key.includes('ageng') || codeKey === 'unit j1') slug = 'joglo-ageng';
-      else if (key.includes('tirta') || codeKey === 'unit j2') slug = 'joglo-tirta';
-      else if (key.includes('sekar') || codeKey === 'unit j3') slug = 'joglo-sekar';
-      else if (key.includes('lawas') || codeKey === 'unit j4') slug = 'joglo-lawas';
+      if (key.includes('bungalow') || codeKey === 'unit 01' || codeKey === 'unit j1') slug = 'bungalow';
+      else if (key.includes('camping') || codeKey === 'unit 02' || codeKey === 'unit j2') slug = 'camping';
     }
 
     if (slug) {
@@ -134,19 +152,20 @@
         const isHtml = window.location.pathname.endsWith('.html');
         return `${origin}/stay/${slug}${isHtml ? '.html' : ''}`;
       }
-      return `https://villajoglo.com/stay/${slug}.html`;
+      return `https://custom-villa.vercel.app/stay/${slug}`;
     }
 
-    return window.location.href.split('#')[0] || 'https://villajoglo.com/stay.html';
+    return window.location.href.split('#')[0] || 'https://custom-villa.vercel.app/stay';
   }
 
   function updateWhatsAppLink() {
     const currentLang = document.documentElement.getAttribute('lang') || 'id';
     const waPhone = '6281234567890';
 
-    // 1. Update all unit cards with data-wa-unit-name attribute (in stay.html, index.html, detail-unit.html, stay/*.html)
     const unitWaButtons = document.querySelectorAll('[data-wa-unit-name]');
     unitWaButtons.forEach((btn) => {
+      if (btn.id === 'waBookingBtn') return;
+
       const unitName = btn.getAttribute('data-wa-unit-name');
       const unitCode = btn.getAttribute('data-wa-unit-code');
       const unitLabel = unitCode ? `${unitName} (${unitCode})` : unitName;
@@ -162,27 +181,39 @@
       btn.href = `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`;
     });
 
-    // 2. Update Detail Unit Booking Form (on detail-unit.html and all stay/*.html pages)
     const waBookingBtn = document.getElementById('waBookingBtn');
     if (waBookingBtn) {
       const unitTitleEl = document.getElementById('unitDetailTitle');
       const checkinInput = document.getElementById('bookCheckin');
       const checkoutInput = document.getElementById('bookCheckout');
       const guestsSelect = document.getElementById('bookGuests');
+      const requestCheckboxes = document.querySelectorAll('.booking-request-cb:checked');
 
-      const unitName = waBookingBtn.getAttribute('data-wa-unit-name') || (unitTitleEl ? unitTitleEl.textContent.trim() : 'Joglo Ageng');
-      const unitCode = waBookingBtn.getAttribute('data-wa-unit-code') || 'Unit J1';
+      const unitName = waBookingBtn.getAttribute('data-wa-unit-name') || (unitTitleEl ? unitTitleEl.textContent.trim() : 'Bungalow');
+      const unitCode = waBookingBtn.getAttribute('data-wa-unit-code') || 'Unit 01';
       const unitLabel = unitCode ? `${unitName} (${unitCode})` : unitName;
       const checkinVal = checkinInput && checkinInput.value ? checkinInput.value : '';
       const checkoutVal = checkoutInput && checkoutInput.value ? checkoutInput.value : '';
-      const guestsVal = guestsSelect ? guestsSelect.value : '2 Tamu Dewasa';
+      const guestsVal = guestsSelect ? guestsSelect.value : '2 Tamu';
       const refUrl = getUnitShareUrl(waBookingBtn, unitName, unitCode);
+
+      const notes = [];
+      requestCheckboxes.forEach((cb) => {
+        const val = cb.getAttribute(currentLang === 'en' ? 'data-note-en' : 'data-note-id') || cb.value;
+        if (val) notes.push(val);
+      });
 
       let msg = '';
       if (currentLang === 'en') {
         msg = `Hello Villa Joglo, I would like to inquire further about ${unitLabel}. (${refUrl})\n\n• Check-in: ${checkinVal || 'TBD'}\n• Check-out: ${checkoutVal || 'TBD'}\n• Guests: ${guestsVal}`;
+        if (notes.length > 0) {
+          msg += `\n• Special Requests: ${notes.join(', ')}`;
+        }
       } else {
         msg = `Halo Villa Joglo, saya ingin bertanya lebih lanjut tentang ${unitLabel}. (${refUrl})\n\n• Check-in: ${checkinVal || 'TBD'}\n• Check-out: ${checkoutVal || 'TBD'}\n• Jumlah Tamu: ${guestsVal}`;
+        if (notes.length > 0) {
+          msg += `\n• Permintaan Khusus: ${notes.join(', ')}`;
+        }
       }
 
       waBookingBtn.href = `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`;
@@ -233,12 +264,19 @@
       currentFile = 'index.html';
     }
 
+    const isStayPage =
+      currentPath.includes('bungalow') ||
+      currentPath.includes('camping') ||
+      currentFile === 'detail-unit.html' ||
+      currentFile === 'stay.html' ||
+      currentPath.endsWith('/stay') ||
+      currentPath.endsWith('/stay/');
+
     let activeTarget = explicitTarget;
     if (!activeTarget) {
-      if (currentPath.includes('joglo-') || currentFile === 'detail-unit.html' || currentFile === 'stay.html' || currentPath.endsWith('/stay') || currentPath.endsWith('/stay/')) {
+      if (isStayPage) {
         activeTarget = 'stay.html';
       } else {
-        // on index.html
         const hash = window.location.hash.replace('#', '').toLowerCase();
         if (hash === 'filosofi') {
           activeTarget = 'filosofi';
@@ -255,8 +293,8 @@
     const navLinks = document.querySelectorAll('#fullscreenNav [data-nav-item]');
     navLinks.forEach((link) => {
       const target = link.getAttribute('data-nav-item');
-      const isMatch = (target === activeTarget) || 
-                      (target === 'stay.html' && (activeTarget === 'stay.html' || currentPath.includes('joglo-') || currentFile === 'detail-unit.html')) ||
+      const isMatch = (target === activeTarget) ||
+                      (target === 'stay.html' && (activeTarget === 'stay.html' || isStayPage)) ||
                       (target === 'index.html' && (!activeTarget || activeTarget === 'index.html'));
 
       const activeBadge = link.querySelector('.nav-active-badge');
@@ -286,7 +324,7 @@
   }
 
   // ==========================================
-  // UNIT CATEGORY FILTERING (stay.html & stay/index.html)
+  // 5. UNIT CATEGORY FILTERING (stay.html & stay/index.html)
   // ==========================================
   function initUnitFilters() {
     const filterButtons = document.querySelectorAll('[data-unit-filter]');
@@ -294,17 +332,15 @@
     if (!filterButtons.length || !unitCards.length) return;
 
     function applyFilter(selectedFilter) {
-      // 1. Update button styling
       filterButtons.forEach((b) => {
         const isCurrent = b.getAttribute('data-unit-filter') === selectedFilter;
         if (isCurrent) {
-          b.className = 'filter-tab-btn active px-4 sm:px-5 py-2 text-xs uppercase tracking-widest font-medium rounded-full cursor-pointer transition-all duration-300 shadow-sm bg-stone-900 text-white dark:bg-brass dark:text-stone-950 border border-transparent';
+          b.className = 'filter-tab-btn active px-4 sm:px-5 py-2 text-xs uppercase tracking-widest font-medium rounded-full cursor-pointer transition-colors duration-300 shadow-sm bg-stone-900 text-white dark:bg-brass dark:text-stone-950 border border-transparent';
         } else {
-          b.className = 'filter-tab-btn px-4 sm:px-5 py-2 text-xs uppercase tracking-widest font-medium border border-stone-300 dark:border-stone-700 hover:border-brass text-stone-600 dark:text-stone-300 hover:text-brass rounded-full cursor-pointer transition-all duration-300 bg-transparent';
+          b.className = 'filter-tab-btn px-4 sm:px-5 py-2 text-xs uppercase tracking-widest font-medium border border-stone-300 dark:border-stone-700 hover:border-brass text-stone-600 dark:text-stone-300 hover:text-brass rounded-full cursor-pointer transition-colors duration-300 bg-transparent';
         }
       });
 
-      // 2. Filter unit cards
       unitCards.forEach((card) => {
         const categories = (card.getAttribute('data-unit-category') || '').trim().split(/\s+/);
         const isMatch = selectedFilter === 'all' || categories.includes(selectedFilter);
@@ -312,7 +348,7 @@
         if (isMatch) {
           card.classList.remove('hidden');
           card.classList.remove('unit-fade-in');
-          void card.offsetWidth; // trigger reflow for smooth re-animation
+          void card.offsetWidth;
           card.classList.add('unit-fade-in');
         } else {
           card.classList.add('hidden');
@@ -320,7 +356,6 @@
         }
       });
 
-      // 3. Refresh AOS offsets so scroll position and animations remain accurate
       if (typeof AOS !== 'undefined') {
         setTimeout(() => {
           AOS.refresh();
@@ -336,40 +371,491 @@
       });
     });
 
-    // Support URL hash filtering on page load (e.g., stay.html#private-pool)
     const hashFilter = window.location.hash.replace('#', '').toLowerCase();
-    if (['private-pool', 'honeymoon', 'family'].includes(hashFilter)) {
+    if (['bungalow', 'camping'].includes(hashFilter)) {
       applyFilter(hashFilter);
     }
+  }
+
+  // ==========================================
+  // 6. ZERO-LAG DETAIL PAGE GALLERY SWITCHER
+  // Smart neighbor preloading + hover preload + double-buffered decode fade
+  // ==========================================
+  function initDetailGallery() {
+    const stage = document.getElementById('detailGalleryStage');
+    const imgA = document.getElementById('mainGalleryImg');
+    const imgB = document.getElementById('mainGalleryImgBuffer');
+    const thumbs = Array.from(document.querySelectorAll('.gallery-thumb-btn'));
+    const captionEl = document.getElementById('galleryImageCaption');
+    const counterEl = document.getElementById('galleryCounter');
+    const prevBtn = document.querySelector('[data-gallery-prev]');
+    const nextBtn = document.querySelector('[data-gallery-next]');
+
+    if (!imgA || thumbs.length === 0) return;
+
+    let currentIndex = 0;
+    let activeLayerIsA = true;
+    let switchRequestId = 0;
+
+    function getCaption(thumb) {
+      const lang = document.documentElement.getAttribute('lang') || 'id';
+      if (lang === 'en') {
+        return thumb.getAttribute('data-caption-en') || thumb.getAttribute('data-caption') || '';
+      }
+      return thumb.getAttribute('data-caption-id') || thumb.getAttribute('data-caption') || '';
+    }
+
+    function preloadNeighbors(idx) {
+      const total = thumbs.length;
+      if (total <= 1) return;
+      const nextIdx = (idx + 1) % total;
+      const prevIdx = (idx - 1 + total) % total;
+      preloadImageUrl(thumbs[nextIdx].getAttribute('data-full-img'));
+      if (prevIdx !== nextIdx) {
+        preloadImageUrl(thumbs[prevIdx].getAttribute('data-full-img'));
+      }
+    }
+
+    function updateThumbHighlight(index) {
+      thumbs.forEach((btn, idx) => {
+        if (idx === index) {
+          btn.classList.add('ring-2', 'ring-[#B8926A]', 'opacity-100');
+          btn.classList.remove('opacity-60');
+          btn.setAttribute('aria-current', 'true');
+        } else {
+          btn.classList.remove('ring-2', 'ring-[#B8926A]', 'opacity-100');
+          btn.classList.add('opacity-60');
+          btn.removeAttribute('aria-current');
+        }
+      });
+
+      const activeThumb = thumbs[index];
+      if (activeThumb && activeThumb.scrollIntoView) {
+        activeThumb.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+      }
+    }
+
+    function updateMeta(index) {
+      const thumb = thumbs[index];
+      if (!thumb) return;
+      if (captionEl) {
+        captionEl.textContent = getCaption(thumb);
+      }
+      if (counterEl) {
+        counterEl.textContent = `${index + 1} / ${thumbs.length}`;
+      }
+    }
+
+    function showSlide(targetIndex) {
+      const total = thumbs.length;
+      const nextIndex = ((targetIndex % total) + total) % total;
+      if (nextIndex === currentIndex) return;
+
+      const targetThumb = thumbs[nextIndex];
+      const newSrc = targetThumb.getAttribute('data-full-img');
+      const newAlt = targetThumb.getAttribute('data-alt') || 'Villa Joglo';
+
+      currentIndex = nextIndex;
+      updateThumbHighlight(nextIndex);
+      updateMeta(nextIndex);
+      preloadNeighbors(nextIndex);
+
+      if (!newSrc) return;
+
+      if (!imgB) {
+        imgA.src = newSrc;
+        imgA.alt = newAlt;
+        return;
+      }
+
+      const reqId = ++switchRequestId;
+      const incoming = activeLayerIsA ? imgB : imgA;
+      const outgoing = activeLayerIsA ? imgA : imgB;
+
+      const commitSwap = () => {
+        if (reqId !== switchRequestId) return;
+        incoming.style.opacity = '1';
+        incoming.style.zIndex = '15';
+        outgoing.style.opacity = '0';
+        outgoing.style.zIndex = '10';
+        activeLayerIsA = !activeLayerIsA;
+      };
+
+      incoming.alt = newAlt;
+      if (incoming.getAttribute('src') === newSrc && incoming.complete) {
+        commitSwap();
+        return;
+      }
+
+      incoming.src = newSrc;
+      if (incoming.complete) {
+        commitSwap();
+      } else if (typeof incoming.decode === 'function') {
+        incoming.decode().then(commitSwap).catch(commitSwap);
+      } else {
+        incoming.onload = commitSwap;
+      }
+    }
+
+    thumbs.forEach((thumb, idx) => {
+      // Pre-warm single thumbnail when hovered or touched for instant click
+      const warmThumb = () => preloadImageUrl(thumb.getAttribute('data-full-img'));
+      thumb.addEventListener('pointerenter', warmThumb, { passive: true, once: true });
+      thumb.addEventListener('touchstart', warmThumb, { passive: true, once: true });
+
+      thumb.addEventListener('click', (e) => {
+        e.preventDefault();
+        thumb.blur();
+        showSlide(idx);
+      });
+    });
+
+    if (prevBtn) {
+      prevBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        prevBtn.blur();
+        showSlide(currentIndex - 1);
+      });
+    }
+
+    if (nextBtn) {
+      nextBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        nextBtn.blur();
+        showSlide(currentIndex + 1);
+      });
+    }
+
+    if (stage) {
+      let touchStartX = 0;
+      let touchStartY = 0;
+
+      stage.addEventListener('touchstart', (e) => {
+        if (e.touches.length !== 1) return;
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+      }, { passive: true });
+
+      stage.addEventListener('touchend', (e) => {
+        if (!e.changedTouches || e.changedTouches.length !== 1) return;
+        const dx = e.changedTouches[0].clientX - touchStartX;
+        const dy = e.changedTouches[0].clientY - touchStartY;
+        if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) {
+          showSlide(dx < 0 ? currentIndex + 1 : currentIndex - 1);
+        }
+      }, { passive: true });
+    }
+
+    document.addEventListener('keydown', (e) => {
+      const nav = document.getElementById('fullscreenNav');
+      if (nav && nav.classList.contains('is-active')) return;
+      if (document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+
+      if (e.key === 'ArrowLeft') {
+        showSlide(currentIndex - 1);
+      } else if (e.key === 'ArrowRight') {
+        showSlide(currentIndex + 1);
+      }
+    });
+
+    document.addEventListener('villajoglo:langchange', () => {
+      updateMeta(currentIndex);
+    });
+
+    updateThumbHighlight(0);
+    updateMeta(0);
+
+    // Preload ONLY Slide 1 and Last slide lazily when browser is idle
+    const warmFirstNeighbors = () => preloadNeighbors(0);
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(warmFirstNeighbors, { timeout: 1500 });
+    } else {
+      window.addEventListener('load', () => setTimeout(warmFirstNeighbors, 500), { once: true });
+    }
+  }
+
+  // ==========================================
+  // 7. LAZY UNIT CARD PREVIEW SLIDESHOW
+  // Loads slides 2..N on demand via data-src & pauses autoplay offscreen
+  // ==========================================
+  function initCardSlideshows() {
+    const slideshows = document.querySelectorAll('[data-card-slideshow]');
+    if (!slideshows.length) return;
+
+    slideshows.forEach((container) => {
+      const slides = Array.from(container.querySelectorAll('.card-slide'));
+      const prevBtn = container.querySelector('[data-slide-prev]');
+      const nextBtn = container.querySelector('[data-slide-next]');
+      const dotsWrap = container.querySelector('[data-slide-dots]');
+      const labelEl = container.querySelector('[data-slide-label]');
+      const counterEl = container.querySelector('[data-slide-counter]');
+
+      if (slides.length <= 1) return;
+
+      let currentIndex = 0;
+      let autoplayTimer = null;
+      let isPausedByHover = false;
+      let isInViewport = !('IntersectionObserver' in window);
+      let transitionSeq = 0;
+
+      function ensureSlideLoaded(idx) {
+        const slideEl = slides[idx];
+        if (!slideEl) return Promise.resolve();
+        const img = slideEl.querySelector('img');
+        if (!img) return Promise.resolve();
+
+        const lazySrc = img.getAttribute('data-src');
+        if (lazySrc) {
+          img.removeAttribute('data-src');
+          img.src = lazySrc;
+        }
+
+        if (img.complete) {
+          if (typeof img.decode === 'function') {
+            return img.decode().catch(() => {});
+          }
+          return Promise.resolve();
+        }
+
+        return new Promise((resolve) => {
+          img.addEventListener('load', () => {
+            if (typeof img.decode === 'function') {
+              img.decode().catch(() => {}).finally(resolve);
+            } else {
+              resolve();
+            }
+          }, { once: true });
+          img.addEventListener('error', resolve, { once: true });
+        });
+      }
+
+      const dots = [];
+      if (dotsWrap) {
+        dotsWrap.innerHTML = '';
+        slides.forEach((_, idx) => {
+          const dot = document.createElement('button');
+          dot.type = 'button';
+          dot.setAttribute('aria-label', `Slide ${idx + 1}`);
+          dot.className = idx === 0
+            ? 'w-5 h-1.5 rounded-full bg-brass transition-all duration-300 focus:outline-none'
+            : 'w-1.5 h-1.5 rounded-full bg-white/55 hover:bg-white transition-all duration-300 focus:outline-none';
+          dot.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            dot.blur();
+            goToSlide(idx);
+            restartAutoplay();
+          });
+          dotsWrap.appendChild(dot);
+          dots.push(dot);
+        });
+      }
+
+      function getSlideLabel(slideEl) {
+        const lang = document.documentElement.getAttribute('lang') || 'id';
+        if (lang === 'en') {
+          return slideEl.getAttribute('data-caption-en') || slideEl.getAttribute('data-caption') || '';
+        }
+        return slideEl.getAttribute('data-caption-id') || slideEl.getAttribute('data-caption') || '';
+      }
+
+      function renderLabels() {
+        const activeSlide = slides[currentIndex];
+        if (labelEl && activeSlide) {
+          labelEl.textContent = getSlideLabel(activeSlide);
+        }
+        if (counterEl) {
+          counterEl.textContent = `${currentIndex + 1}/${slides.length}`;
+        }
+      }
+
+      function goToSlide(targetIdx) {
+        const total = slides.length;
+        const nextIdx = ((targetIdx % total) + total) % total;
+        if (nextIdx === currentIndex) return;
+
+        const seq = ++transitionSeq;
+        ensureSlideLoaded(nextIdx).then(() => {
+          if (seq !== transitionSeq) return;
+
+          const outgoing = slides[currentIndex];
+          const incoming = slides[nextIdx];
+
+          outgoing.classList.remove('opacity-100', 'z-10');
+          outgoing.classList.add('opacity-0', 'pointer-events-none', 'z-0');
+
+          incoming.classList.remove('opacity-0', 'pointer-events-none', 'z-0');
+          incoming.classList.add('opacity-100', 'z-10');
+
+          if (dots.length) {
+            dots.forEach((d, idx) => {
+              d.className = idx === nextIdx
+                ? 'w-5 h-1.5 rounded-full bg-brass transition-all duration-300 focus:outline-none'
+                : 'w-1.5 h-1.5 rounded-full bg-white/55 hover:bg-white transition-all duration-300 focus:outline-none';
+            });
+          }
+
+          currentIndex = nextIdx;
+          renderLabels();
+
+          // Warm only the next upcoming slide in the background
+          ensureSlideLoaded((nextIdx + 1) % total);
+        });
+      }
+
+      function startAutoplay() {
+        stopAutoplay();
+        autoplayTimer = setInterval(() => {
+          const parentCard = container.closest('article');
+          const isHidden = parentCard && parentCard.classList.contains('hidden');
+          if (isInViewport && !isPausedByHover && !isHidden && !document.hidden) {
+            goToSlide(currentIndex + 1);
+          }
+        }, 4500);
+      }
+
+      function stopAutoplay() {
+        if (autoplayTimer) {
+          clearInterval(autoplayTimer);
+          autoplayTimer = null;
+        }
+      }
+
+      function restartAutoplay() {
+        startAutoplay();
+      }
+
+      if (prevBtn) {
+        prevBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          prevBtn.blur();
+          goToSlide(currentIndex - 1);
+          restartAutoplay();
+        });
+      }
+
+      if (nextBtn) {
+        nextBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          nextBtn.blur();
+          goToSlide(currentIndex + 1);
+          restartAutoplay();
+        });
+      }
+
+      container.addEventListener('mouseenter', () => {
+        isPausedByHover = true;
+        ensureSlideLoaded((currentIndex + 1) % slides.length);
+      });
+      container.addEventListener('mouseleave', () => {
+        isPausedByHover = false;
+      });
+
+      let startX = 0;
+      let startY = 0;
+      container.addEventListener('touchstart', (e) => {
+        if (e.touches.length !== 1) return;
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+        isPausedByHover = true;
+        ensureSlideLoaded((currentIndex + 1) % slides.length);
+      }, { passive: true });
+
+      container.addEventListener('touchend', (e) => {
+        isPausedByHover = false;
+        if (!e.changedTouches || e.changedTouches.length !== 1) return;
+        const dx = e.changedTouches[0].clientX - startX;
+        const dy = e.changedTouches[0].clientY - startY;
+        if (Math.abs(dx) > 35 && Math.abs(dx) > Math.abs(dy)) {
+          goToSlide(dx < 0 ? currentIndex + 1 : currentIndex - 1);
+          restartAutoplay();
+        }
+      }, { passive: true });
+
+      if ('IntersectionObserver' in window) {
+        const observer = new IntersectionObserver((entries) => {
+          entries.forEach((entry) => {
+            isInViewport = entry.isIntersecting;
+            if (isInViewport) {
+              ensureSlideLoaded(0);
+              ensureSlideLoaded((currentIndex + 1) % slides.length);
+            }
+          });
+        }, { rootMargin: '180px 0px' });
+        observer.observe(container);
+      } else {
+        ensureSlideLoaded(0);
+        ensureSlideLoaded(1);
+      }
+
+      document.addEventListener('villajoglo:langchange', renderLabels);
+
+      renderLabels();
+      startAutoplay();
+    });
   }
 
   // ==========================================
   // DOMContentLoaded Initializations
   // ==========================================
   document.addEventListener('DOMContentLoaded', () => {
-    // Re-verify UI states
     applyLang(getPreferredLang());
     updateThemeToggleIcons(document.documentElement.classList.contains('dark'));
     highlightActiveMenu();
     updateWhatsAppLink();
     initUnitFilters();
+    initDetailGallery();
+    initCardSlideshows();
 
-    // Listen to hash changes (e.g. #filosofi, #pengalaman)
     window.addEventListener('hashchange', () => {
       highlightActiveMenu();
     });
 
-    // Scroll spy for index.html
+    // ==========================================
+    // THROTTLED STICKY NAVBAR & SCROLL SPY (60fps)
+    // ==========================================
+    const siteHeader = document.getElementById('siteHeader');
     const currentPath = window.location.pathname.toLowerCase();
-    let currentFile = currentPath.substring(currentPath.lastIndexOf('/') + 1);
-    if (!currentFile || currentFile === '' || currentFile === 'index.html') {
-      window.addEventListener('scroll', () => {
+    const currentFile = currentPath.substring(currentPath.lastIndexOf('/') + 1);
+    const isHomePage = !currentFile || currentFile === '' || currentFile === 'index.html';
+
+    let lastScrolledState = null;
+    let scrollRafPending = false;
+
+    function processScrollFrame() {
+      scrollRafPending = false;
+
+      if (siteHeader) {
+        const isScrolled = window.scrollY > 30;
+        if (isScrolled !== lastScrolledState) {
+          lastScrolledState = isScrolled;
+          if (isScrolled) {
+            siteHeader.classList.add('bg-[#FAF7F2]/95', 'dark:bg-[#120E0C]/95', 'shadow-sm', 'border-b', 'border-stone-200/80', 'dark:border-stone-800/80', 'py-3', 'sm:py-4');
+            siteHeader.classList.remove('md:py-6', 'py-6');
+          } else {
+            siteHeader.classList.remove('bg-[#FAF7F2]/95', 'dark:bg-[#120E0C]/95', 'shadow-sm', 'border-b', 'border-stone-200/80', 'dark:border-stone-800/80', 'py-4');
+            siteHeader.classList.add('md:py-6');
+          }
+        }
+      }
+
+      if (isHomePage && !window.location.hash) {
         const detected = getActiveSectionFromScroll();
-        if (detected && detected !== currentActiveTarget && !window.location.hash) {
+        if (detected && detected !== currentActiveTarget) {
           highlightActiveMenu(detected);
         }
-      }, { passive: true });
+      }
     }
+
+    window.addEventListener('scroll', () => {
+      if (!scrollRafPending) {
+        scrollRafPending = true;
+        window.requestAnimationFrame(processScrollFrame);
+      }
+    }, { passive: true });
+    processScrollFrame();
 
     // Bind Language switchers
     const langBtns = document.querySelectorAll('[data-lang-btn]');
@@ -398,7 +884,7 @@
 
     function openMenu() {
       if (!fullscreenNav) return;
-      highlightActiveMenu(); // update highlight when menu opens
+      highlightActiveMenu();
       fullscreenNav.classList.add('is-active');
       document.body.classList.add('overflow-hidden');
       menuToggleBtns.forEach((btn) => btn.classList.add('menu-open'));
@@ -424,11 +910,13 @@
     });
 
     if (fullscreenNav) {
-      const navLinks = fullscreenNav.querySelectorAll('[data-nav-item]');
+      const navLinks = fullscreenNav.querySelectorAll('a[href]');
       navLinks.forEach((link) => {
         link.addEventListener('click', () => {
           const target = link.getAttribute('data-nav-item');
-          highlightActiveMenu(target);
+          if (target) {
+            highlightActiveMenu(target);
+          }
           closeMenu();
         });
       });
@@ -441,72 +929,13 @@
     });
 
     // ==========================================
-    // DYNAMIC STICKY NAVBAR SCROLL
-    // ==========================================
-    const siteHeader = document.getElementById('siteHeader');
-    if (siteHeader) {
-      const handleScroll = () => {
-        if (window.scrollY > 30) {
-          siteHeader.classList.add('bg-[#FAF7F2]/95', 'dark:bg-[#120E0C]/95', 'backdrop-blur-md', 'shadow-sm', 'border-b', 'border-stone-200/80', 'dark:border-stone-800/80');
-          siteHeader.classList.remove('py-6');
-          siteHeader.classList.add('py-4');
-        } else {
-          siteHeader.classList.remove('bg-[#FAF7F2]/95', 'dark:bg-[#120E0C]/95', 'backdrop-blur-md', 'shadow-sm', 'border-b', 'border-stone-200/80', 'dark:border-stone-800/80');
-          siteHeader.classList.remove('py-4');
-          siteHeader.classList.add('py-6');
-        }
-      };
-
-      window.addEventListener('scroll', handleScroll, { passive: true });
-      handleScroll();
-    }
-
-    // ==========================================
-    // DETAIL PAGE GALLERY SWITCHER
-    // ==========================================
-    const mainHeroImg = document.getElementById('mainGalleryImg');
-    const galleryThumbs = document.querySelectorAll('.gallery-thumb-btn');
-    const galleryCaption = document.getElementById('galleryImageCaption');
-
-    if (mainHeroImg && galleryThumbs.length > 0) {
-      galleryThumbs.forEach((thumb) => {
-        thumb.addEventListener('click', () => {
-          const newSrc = thumb.getAttribute('data-full-img');
-          const newAlt = thumb.getAttribute('data-alt');
-          const caption = thumb.getAttribute('data-caption');
-
-          if (newSrc && mainHeroImg.src !== newSrc) {
-            mainHeroImg.style.opacity = '0.3';
-            mainHeroImg.style.transform = 'scale(0.99)';
-
-            setTimeout(() => {
-              mainHeroImg.src = newSrc;
-              mainHeroImg.alt = newAlt || 'Villa Joglo';
-              if (galleryCaption && caption) {
-                galleryCaption.textContent = caption;
-              }
-              mainHeroImg.style.opacity = '1';
-              mainHeroImg.style.transform = 'scale(1)';
-            }, 200);
-
-            galleryThumbs.forEach((btn) => {
-              btn.classList.remove('ring-2', 'ring-[#C09A67]', 'scale-105');
-              btn.classList.add('opacity-70');
-            });
-            thumb.classList.add('ring-2', 'ring-[#C09A67]', 'scale-105');
-            thumb.classList.remove('opacity-70');
-          }
-        });
-      });
-    }
-
-    // ==========================================
     // BOOKING CARD DATE PICKER & WHATSAPP SYNC
     // ==========================================
     const checkinInput = document.getElementById('bookCheckin');
     const checkoutInput = document.getElementById('bookCheckout');
     const guestsSelect = document.getElementById('bookGuests');
     const waBookingBtn = document.getElementById('waBookingBtn');
+    const bookingCheckboxes = document.querySelectorAll('.booking-request-cb');
 
     if (checkinInput && checkoutInput) {
       const today = new Date();
@@ -529,19 +958,26 @@
       guestsSelect.addEventListener('change', updateWhatsAppLink);
     }
 
+    if (bookingCheckboxes.length > 0) {
+      bookingCheckboxes.forEach((cb) => {
+        cb.addEventListener('change', updateWhatsAppLink);
+      });
+    }
+
     if (waBookingBtn) {
       updateWhatsAppLink();
     }
 
     // ==========================================
-    // AOS INIT
+    // AOS INIT (Lightweight for mobile & reduced motion)
     // ==========================================
     if (typeof AOS !== 'undefined') {
       AOS.init({
-        duration: 850,
+        duration: 650,
         once: true,
-        offset: 50,
+        offset: 40,
         easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+        disable: () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
       });
     }
   });

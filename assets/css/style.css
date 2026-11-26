@@ -303,9 +303,7 @@ html.dark ::selection {
   animation: unitFilterFadeIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-/* ==========================================================================
-   DETAILS / SUMMARY FAQ STYLING
-   ========================================================================== */
+/* Details / Summary FAQ Styling */
 summary::-webkit-details-marker,
 summary::marker {
   display: none;
@@ -314,4 +312,12 @@ summary::marker {
 
 details[open] summary {
   color: var(--color-gold);
+}
+
+/* ==========================================================================
+   GPU & LAYOUT CONTAINMENT FOR SMOOTH SLIDESHOWS ON ALL DEVICES
+   ========================================================================== */
+#detailGalleryStage,
+[data-card-slideshow] {
+  contain: layout paint;
 }
